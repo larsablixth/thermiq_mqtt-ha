@@ -236,6 +236,103 @@ async def test_tibber_reply_is_normalised(hass):
     assert _render(hass, step, {}) == []
 
 
+# The owner's setup on #102: start capped at 40 and used as the floor,
+# normal stop 59, hold stop 45 outside cheap hours
+HOLD = {"low_start": 40, "max_start": 40, "hold_stop": 45, "normal_stop": 59}
+
+
+@pytest.mark.parametrize(
+    ("decision", "inputs", "expected"),
+    [
+        ("wait", HOLD, 45.0),  # expensive: the stop is held low
+        ("cheap", HOLD, 59.0),  # cheap: the normal stop is back
+        ("unknown", HOLD, 59.0),  # no prices: behave as the pump normally does
+        ("wait", {**HOLD, "hold_stop": 41}, 43.0),  # never below lowest + 3
+        ("wait", {**HOLD, "hold_stop": 62}, 59.0),  # never above the normal stop
+        ("wait", {}, "off"),  # default: the stop is left alone
+        ("cheap", {}, "off"),
+    ],
+)
+async def test_new_stop(hass, decision, inputs, expected):
+    variables = {**_defaults(), **inputs, "decision": decision}
+    out = _render(hass, _decision_step()["new_stop"], variables)
+    assert out == expected
+
+
+async def test_hold_stop_start_reckons_from_the_normal_stop(hass):
+    """With a hold stop the stop entity may be lowered by the blueprint
+    itself, so the cheap-hour start must not follow it down."""
+    hass.states.async_set(STOP, "45")
+    variables = {**_defaults(), "low_start": 35, "hold_stop": 45, "normal_stop": 59}
+    out = _render(
+        hass, _decision_step()["new_start"], {**variables, "decision": "cheap"}
+    )
+    assert float(out) == 56.0  # 59 - 3, not 45 - 3
+
+
+def test_hold_stop_is_off_by_default():
+    assert _defaults()["hold_stop"] == 0
+
+
+@pytest.mark.parametrize(
+    ("hour", "writes"),
+    [
+        (18, {STOP: 45.0}),  # evening peak: lower the stop, start already 40
+        (3, {STOP: 59.0}),  # cheap night: normal stop back
+    ],
+)
+@pytest.mark.parametrize("expected_lingering_timers", [True])
+async def test_hold_stop_automation_writes_only_what_changes(
+    hass, freezer, hour, writes, expected_lingering_timers
+):
+    """A real automation from the blueprint: which registers it writes."""
+    import shutil
+
+    from homeassistant.setup import async_setup_component
+
+    freezer.move_to(DAY + timedelta(hours=hour, minutes=1))
+    dest = Path(hass.config.config_dir) / "blueprints" / "automation" / "thermiq_mqtt"
+    dest.mkdir(parents=True, exist_ok=True)
+    shutil.copy(BLUEPRINT, dest / BLUEPRINT.name)
+    calls: list[tuple[str, float]] = []
+
+    async def fake_set(call):
+        ids = call.data["entity_id"]
+        calls.append(
+            (ids[0] if isinstance(ids, list) else ids, float(call.data["value"]))
+        )
+
+    hass.services.async_register("number", "set_value", fake_set)
+    start = "number.thermiq_mqtt_vp1_hotwater_start_t"
+    hass.states.async_set(start, "40")
+    hass.states.async_set(STOP, "59" if hour == 18 else "45")
+    raw = [
+        {"start": (DAY + timedelta(hours=h)).isoformat(), "value": p}
+        for h, p in enumerate(TWO_DAYS)
+    ]
+    hass.states.async_set("sensor.price", "0.5", {"raw_today": raw})
+    cfg = {
+        "id": "hw",
+        "alias": "hw",
+        "use_blueprint": {
+            "path": f"thermiq_mqtt/{BLUEPRINT.name}",
+            "input": {
+                "price_source": "nordpool",
+                "price_sensor": "sensor.price",
+                **HOLD,
+            },
+        },
+    }
+    assert await async_setup_component(hass, "automation", {"automation": [cfg]})
+    await hass.async_block_till_done()
+    await hass.services.async_call(
+        "automation", "trigger", {"entity_id": "automation.hw"}, blocking=True
+    )
+    await hass.async_block_till_done()
+    (dest / BLUEPRINT.name).unlink()
+    assert dict(calls) == writes
+
+
 async def test_blueprint_installed_into_config(hass, tmp_path):
     """The integration copies its blueprints where HA looks for blueprints,
     rewrites one only when it changed, and survives a read-only config."""

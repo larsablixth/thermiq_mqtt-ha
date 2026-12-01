@@ -77,11 +77,39 @@ This blueprint does not touch any of these settings.
 | Cheap hours per day | 3 h | Enough to heat the tank from the lowest temperature |
 | Top-up margin | 3 °C | In cheap hours, start = stop − this |
 | Highest start temperature the heat pump accepts | 60 °C (no limit) | Set it if your pump stores a lower start temperature than it is sent (see below) |
+| Hold stop temperature outside cheap hours | 0 (off) | Set it if the pump starts hot water runs on its own at expensive times (see below) |
+| Normal stop temperature | 55 °C | Only with a hold stop: your pump's usual stop temperature |
 | Extra grid fee in peak hours | 0 | Vattenfall time tariff: 0.46 SEK/kWh, weekdays 06–22, Nov–Mar |
 
 With a time-of-day grid fee, enter it: otherwise a cheap spot hour at 10:00
 looks as good as one at 02:00, though the grid fee makes it 0.46 SEK/kWh
 dearer. Public holidays are not recognised; they count as weekdays.
+
+## When the pump heats hot water on its own
+
+Some heat pumps start a hot water run by themselves, for example from a
+timer or the ThermIQ unit's own energy management, even though the tank is
+well above the start temperature. If that happens at an expensive time, set
+a **hold stop temperature**:
+
+| When | Stop temperature | Effect |
+|---|---|---|
+| Outside the cheap hours | **hold** (e.g. 45 °C) | A run the pump starts on its own finds the tank already "full" and stops, or heats only up to the hold value |
+| The cheapest hours | **normal** (e.g. 59 °C) | Full reheating while power is cheap |
+| No prices available | normal | The pump behaves as it does without the automation |
+
+- The hold is never set lower than the lowest accepted temperature + 3 °C.
+  A tank that falls to the lowest accepted temperature is still reheated
+  at once, just only to the hold value until a cheap hour.
+- With a hold stop the automation **owns the stop temperature** as well:
+  change the *normal stop temperature* in the automation, not on the pump.
+- If you turn the automation off, set the stop temperature back by hand.
+- On a pump that caps the start temperature (see *Things to know*), set the
+  lowest accepted temperature and the highest start temperature to the same
+  value. The start then stays put and the automation only moves the stop.
+- **Not yet confirmed on real hardware:** that lowering the stop below the
+  tank temperature ends a run already in progress. Watch `boiler_t` and
+  `hotwaterproduction_on` the first evening.
 
 ## How the cheap hours are picked
 
